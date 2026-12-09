@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#1e3a8a">
-<title>주차실태 현장조사 v0.2.7 월곡2판</title>
+<title>주차실태 현장조사 v0.2.8 월곡2판</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <style>
@@ -190,7 +190,7 @@ table.sum th{background:var(--g1);font-weight:700}
 <body>
 <div id="app">
   <div id="hdr">
-    <div class="t">주차실태 현장조사 <span style="opacity:.7;font-weight:500">v0.2.7 월곡2판</span></div>
+    <div class="t">주차실태 현장조사 <span style="opacity:.7;font-weight:500">v0.2.8 월곡2판</span></div>
     <span class="chip" id="gpsChip">GPS 대기</span>
   </div>
   <div id="bar">
@@ -303,7 +303,7 @@ table.sum th{background:var(--g1);font-weight:700}
   <div class="camwrap"><video id="camV" playsinline muted autoplay></video><div class="guide"></div><div id="camMsg"></div><div id="camFlash"></div>
   </div>
   <div class="strip" id="camStrip"></div>
-  <div class="cbar"><button class="btn sm" id="camUndoShot">↶ 사진 취소</button><button class="btn sm" id="camTorch" style="display:none">🔦</button><span class="grow" id="camLast"></span></div>
+  <div class="cbar"><button class="btn sm" id="camUndoShot">↶ 사진 취소</button><button class="btn sm" id="camTorch" style="display:none">🔦 조명</button><span class="grow" id="camLast"></span></div>
   <div id="camTgt"></div><div id="camLbl2"></div>
   <div class="cbot"><button id="cShot" class="cbig">● 촬영</button></div>
 </div>
@@ -321,7 +321,7 @@ table.sum th{background:var(--g1);font-weight:700}
    - 자료는 이 기기 브라우저(IndexedDB)에만 저장. 외부 전송 없음.
    - 번호판은 직접 입력만(촬영 금지).
    ========================================================= */
-const APP = { name: 'pk-field', ver: '0.2.7-w', schema: 2 };
+const APP = { name: 'pk-field', ver: '0.2.8-w', schema: 2 };
 const SRC_HTML = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;   // 배포용 파일을 만들 때 쓰는 앱 원본
 /* 배포본 키 가림: 파일을 메모장으로 열었을 때 키가 그대로 보이지 않게 하는 정도(보안 장치 아님 — 지도 요청 주소에는 키가 실림) */
 function obf(t) { const s = Math.random().toString(36).slice(2, 10); const d = Array.from(t, (c, i) => c.charCodeAt(0) ^ s.charCodeAt(i % s.length)); return btoa(JSON.stringify({ s, d })); }
@@ -1273,11 +1273,14 @@ function pickZone() {
 async function camOpen() {
   camClose(); $('camMsg').textContent = '';
   try {
-    CAM.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    const wh = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+    if (S.cfg.camId) { try { CAM.stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: S.cfg.camId }, ...wh }, audio: false }); } catch (e) { S.cfg.camId = ''; kvSet('cfg', S.cfg); } }
+    if (!CAM.stream) CAM.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, ...wh }, audio: false });
     const v = $('camV'); v.srcObject = CAM.stream; await v.play().catch(() => {});
     CAM.track = CAM.stream.getVideoTracks()[0];
     let caps = {}; try { caps = CAM.track.getCapabilities ? CAM.track.getCapabilities() : {}; } catch (e) {}
-    CAM.torch = false; $('camTorch').style.display = caps.torch ? '' : 'none'; $('camTorch').classList.remove('on');
+    CAM.torch = false; $('camTorch').style.display = ''; $('camTorch').classList.remove('on');
+    if (CAM.torchWant) { setTimeout(async () => { try { await CAM.track.applyConstraints({ advanced: [{ torch: true }] }); CAM.torch = true; $('camTorch').classList.add('on'); } catch (e) {} }, 400); }
   } catch (e) {
     $('camMsg').textContent = '카메라를 열 수 없습니다 — ' + (e && e.name === 'NotAllowedError' ? '카메라 권한을 허용하세요 (주소창 왼쪽 자물쇠 > 권한)' : (e && e.message || e));
     evt('camError', { msg: String(e && e.message || e) });
@@ -1286,10 +1289,42 @@ async function camOpen() {
 function camClose() { if (CAM.stream) CAM.stream.getTracks().forEach(t => t.stop()); CAM.stream = null; CAM.track = null; const v = $('camV'); if (v) v.srcObject = null; }
 async function wakeOn() { try { if (navigator.wakeLock && !CAM.wake) { CAM.wake = await navigator.wakeLock.request('screen'); CAM.wake.addEventListener('release', () => { CAM.wake = null; }); } } catch (e) {} }
 function wakeOff() { try { CAM.wake && CAM.wake.release(); } catch (e) {} CAM.wake = null; }
+/* 조명: 후면 카메라가 여러 개인 폰은 브라우저가 플래시 없는 카메라를 잡는 경우가 있어, 없으면 조명 달린 후면 카메라를 찾아 전환 */
+const hasTorch = t => { try { return !!(t && t.getCapabilities && t.getCapabilities().torch); } catch (e) { return false; } };
+async function findTorchCam() {
+  let devs = []; try { devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'); } catch (e) { return null; }
+  const cur = CAM.track && CAM.track.getSettings ? CAM.track.getSettings().deviceId : '';
+  const cand = devs.filter(d => d.deviceId && d.deviceId !== cur && !/front|user|전면/i.test(d.label));
+  camClose();
+  for (const d of cand) {
+    let st = null;
+    try {
+      st = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: d.deviceId } }, audio: false });
+      const t = st.getVideoTracks()[0]; await new Promise(r => setTimeout(r, 350));
+      const ok = hasTorch(t) && !/front|user/i.test((t.getSettings && t.getSettings().facingMode) || '');
+      st.getTracks().forEach(x => x.stop());
+      if (ok) return d.deviceId;
+    } catch (e) { if (st) st.getTracks().forEach(x => x.stop()); }
+  }
+  return null;
+}
 async function torchToggle() {
-  if (!CAM.track) return;
-  try { await CAM.track.applyConstraints({ advanced: [{ torch: !CAM.torch }] }); CAM.torch = !CAM.torch; $('camTorch').classList.toggle('on', CAM.torch); }
-  catch (e) { toast('이 폰은 손전등 제어를 지원하지 않습니다'); }
+  if (!CAM.track || CAM.tBusy) return;
+  CAM.tBusy = true;
+  try {
+    if (!CAM.torch && !hasTorch(CAM.track)) {
+      await new Promise(r => setTimeout(r, 300));
+      if (!hasTorch(CAM.track)) {
+        toast('조명 달린 카메라를 찾는 중…', 2500);
+        const id = await findTorchCam();
+        if (!id) { await camOpen(); toast('이 폰은 브라우저에서 조명을 켤 수 없습니다 — 손전등을 따로 비추세요', 4500); return; }
+        S.cfg.camId = id; await kvSet('cfg', S.cfg); CAM.torchWant = true; await camOpen(); return;
+      }
+    }
+    await CAM.track.applyConstraints({ advanced: [{ torch: !CAM.torch }] });
+    CAM.torch = !CAM.torch; CAM.torchWant = CAM.torch; $('camTorch').classList.toggle('on', CAM.torch);
+  } catch (e) { toast('조명을 켜지 못했습니다'); }
+  finally { CAM.tBusy = false; }
 }
 document.addEventListener('visibilitychange', () => {
   if (!CAM.sess || !stack.includes('shCam')) return;
